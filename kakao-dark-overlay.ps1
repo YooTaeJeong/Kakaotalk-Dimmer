@@ -277,6 +277,162 @@ public static class KakaoAd {
     static string TextOf(IntPtr h) { var sb = new StringBuilder(256); GetWindowText(h, sb, 256); return sb.ToString(); }
     static string ClassOf(IntPtr h) { var sb = new StringBuilder(256); GetClassName(h, sb, 256); return sb.ToString(); }
 
+    // ---- 새 Qt 버전(KakaoTalkUI.exe) ----
+    // 메인 창(제목 '카카오톡') 안에는 자식 창이 없고, 광고는 메인 창 하단에 겹쳐 뜨는 제목 'KakaoTalkUI'
+    // 별도 창(약 400x100)이 그린다. 광고 창을 숨기면 메인 창이 비워 둔 회색 띠가 남는데, 화면을 Qt가 직접
+    // 그려서 목록을 늘릴 방법이 없으므로 SetWindowRgn으로 메인 창의 그 띠 부분을 잘라내 안 보이게 한다.
+    [DllImport("user32.dll")] static extern bool IsWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern int SetWindowRgn(IntPtr hWnd, IntPtr hRgn, bool bRedraw);
+    [DllImport("gdi32.dll")] static extern IntPtr CreateRectRgn(int x1, int y1, int x2, int y2);
+    [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr hWnd, uint flags);
+    [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO info);
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MONITORINFO { public int cbSize; public RECT rcMonitor; public RECT rcWork; public uint dwFlags; }
+    const int SW_SHOWNA = 8;
+
+    // 창이 있는 모니터의 작업 영역(작업표시줄 제외) 아래쪽 y좌표
+    static int WorkBottomOf(IntPtr hWnd) {
+        var mi = new MONITORINFO();
+        mi.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
+        if (!GetMonitorInfo(MonitorFromWindow(hWnd, 2 /* MONITOR_DEFAULTTONEAREST */), ref mi)) return int.MaxValue;
+        return mi.rcWork.Bottom;
+    }
+
+    static readonly Dictionary<IntPtr, IntPtr> qtAdToMain = new Dictionary<IntPtr, IntPtr>();  // 광고 창 -> 메인 창
+    static readonly Dictionary<IntPtr, int> qtAdCutH = new Dictionary<IntPtr, int>();          // 광고 창 -> 잘라낼 높이(px)
+    static readonly Dictionary<IntPtr, int[]> qtAdInset = new Dictionary<IntPtr, int[]>();     // 광고 창 -> 메인 창 좌/우 보이지 않는 테두리(px)
+    static readonly Dictionary<IntPtr, int> qtCut = new Dictionary<IntPtr, int>();             // 메인 창 -> 잘라낸 아래쪽 높이(px)
+    static readonly Dictionary<IntPtr, string> qtCutSig = new Dictionary<IntPtr, string>();    // 메인 창 -> 마지막으로 적용한 크기/위치
+    static readonly Dictionary<IntPtr, int> qtGrownH = new Dictionary<IntPtr, int>();          // 메인 창 -> 잘라낸 만큼 늘려 둔 뒤의 실제 높이
+
+    // 오버레이도 잘라낸 만큼 줄여야 바탕화면 쪽을 어둡게 칠하지 않는다.
+    public static int CutOf(IntPtr main) { int v; return qtCut.TryGetValue(main, out v) ? v : 0; }
+
+    // 알림 팝업 등 같은 제목의 다른 창을 건드리지 않도록 "메인 창 안, 바닥에 붙어 있고, 폭이 거의 같은" 창만 광고로 본다.
+    static bool IsBannerOf(RECT r, RECT m) {
+        bool inside = r.Left >= m.Left && r.Right <= m.Right && r.Top >= m.Top && r.Bottom <= m.Bottom;
+        bool atBottom = m.Bottom - r.Bottom <= 20;
+        bool bannerSized = (r.Bottom - r.Top) <= 150 && (r.Right - r.Left) >= (m.Right - m.Left) - 40;
+        return inside && atBottom && bannerSized;
+    }
+
+    static void HideQtAds(List<IntPtr> tops, StringBuilder log) {
+        var mains = new List<IntPtr>();
+        foreach (var h in tops) {
+            if (IsWindowVisible(h) && ClassOf(h).StartsWith("Qt") && TextOf(h) == "카카오톡") mains.Add(h);
+        }
+
+        // 광고 창 찾기. 이전 실행이 이미 숨겨 둔 상태일 수 있으므로 보이는지 여부는 따지지 않고 위치/크기로만 판단한다.
+        // 한 번 찾으면 이후엔 qtAdToMain으로 계속 추적.
+        foreach (var h in tops) {
+            if (qtAdToMain.ContainsKey(h)) continue;
+            if (!ClassOf(h).StartsWith("Qt") || TextOf(h) != "KakaoTalkUI") continue;
+            RECT r;
+            GetWindowRect(h, out r);
+            foreach (var main in mains) {
+                RECT m;
+                GetWindowRect(main, out m);
+                if (IsBannerOf(r, m)) {
+                    qtAdToMain[h] = main;
+                    qtAdCutH[h] = m.Bottom - r.Top;   // 광고 윗선 ~ 메인 창 바닥 (창 테두리 포함)
+                    // 메인 창은 좌우/아래에 크기 조절용 투명 테두리(약 8px)가 있다. 영역에 이 테두리를 포함하면
+                    // DWM 대신 옛날식 굵은 테두리가 그려질 수 있어서, 광고 폭(=실제로 보이는 폭)만 남긴다.
+                    qtAdInset[h] = new int[] { r.Left - m.Left, m.Right - r.Right };
+                    log.Append("found Qt ad window " + (r.Right - r.Left) + "x" + (r.Bottom - r.Top) + "; ");
+                    break;
+                }
+            }
+        }
+
+        var cutMains = new HashSet<IntPtr>();
+        foreach (var ad in new List<IntPtr>(qtAdToMain.Keys)) {
+            IntPtr main = qtAdToMain[ad];
+            if (!IsWindow(ad) || !IsWindow(main)) { qtAdToMain.Remove(ad); qtAdCutH.Remove(ad); qtAdInset.Remove(ad); continue; }
+            // 최소화/트레이로 숨김 상태에서는 좌표가 의미 없으니 지금 상태를 그대로 유지
+            if (IsIconic(main) || !IsWindowVisible(main)) { if (qtCut.ContainsKey(main)) cutMains.Add(main); continue; }
+
+            if (IsWindowVisible(ad)) { ShowWindow(ad, SW_HIDE); log.Append("hid Qt ad window; "); }
+
+            // 숨긴 광고 창의 좌표는 카톡이 갱신하지 않을 수 있으므로, 처음 잰 높이를 메인 창 바닥 기준으로 쓴다.
+            // 창 크기가 바뀌면 다시 적용.
+            RECT m;
+            GetWindowRect(main, out m);
+            int cut = qtAdCutH[ad];
+            int[] inset = qtAdInset[ad];
+
+            // 잘라낸 만큼 창을 아래로 늘려서, 보이는 크기는 그대로 두고 목록이 광고 자리까지 보이게 한다.
+            // 최대화 상태에서는 늘릴 수 없으니 잘라내기만 한다.
+            if (!IsZoomed(main)) {
+                int curH = m.Bottom - m.Top;
+                int grownH;
+                bool grown = qtGrownH.TryGetValue(main, out grownH);
+                if (!grown || grownH != curH) {
+                    // 이미 늘려 둔 창의 높이가 바뀐 경우(사용자가 위쪽 가장자리로 크기 조절 등)엔 잘린 띠가 포함된 높이다.
+                    int visible = grown ? curH - cut : curH;
+                    // 카톡이 늘어난 크기를 기억했다가 다시 켜져도 계속 커지지 않도록, 보이는 부분은 화면 아래를 넘지 않게
+                    visible = Math.Min(visible, WorkBottomOf(main) - m.Top);
+                    if (visible > 0) {
+                        int newH = visible + cut;
+                        if (newH != curH) {
+                            SetWindowPos(main, IntPtr.Zero, 0, 0, m.Right - m.Left, newH, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+                            log.Append("grew main window " + curH + "->" + newH + "; ");
+                        }
+                        GetWindowRect(main, out m);   // 윈도우가 최대 크기를 제한했을 수 있으니 실제 결과를 기억
+                        qtGrownH[main] = m.Bottom - m.Top;
+                    }
+                }
+            }
+
+            int w = m.Right - m.Left;
+            int keepH = (m.Bottom - m.Top) - cut;
+            if (keepH <= 0 || w - inset[0] - inset[1] <= 0) continue;
+            string sig = w + "x" + (m.Bottom - m.Top) + "@" + keepH;
+            string old;
+            if (!qtCutSig.TryGetValue(main, out old) || old != sig) {
+                SetWindowRgn(main, CreateRectRgn(inset[0], 0, w - inset[1], keepH), true);   // 영역 핸들은 시스템 소유가 되므로 지우지 않는다
+                qtCutSig[main] = sig;
+                log.Append("cut bottom " + cut + "px of main window; ");
+            }
+            qtCut[main] = cut;
+            cutMains.Add(main);
+        }
+
+        // 광고가 사라진 메인 창은 원래 모양/크기로 되돌린다
+        foreach (var main in new List<IntPtr>(qtCut.Keys)) {
+            if (cutMains.Contains(main)) continue;
+            if (IsWindow(main)) { RestoreMain(main); log.Append("restored main window; "); }
+            qtCut.Remove(main);
+            qtCutSig.Remove(main);
+            qtGrownH.Remove(main);
+        }
+    }
+
+    // 잘라낸 영역을 풀고, 늘려 둔 만큼 다시 줄인다
+    static void RestoreMain(IntPtr main) {
+        SetWindowRgn(main, IntPtr.Zero, true);
+        int grownH, cut;
+        if (qtGrownH.TryGetValue(main, out grownH) && qtCut.TryGetValue(main, out cut) && !IsZoomed(main)) {
+            RECT m;
+            GetWindowRect(main, out m);
+            int h = m.Bottom - m.Top;
+            if (h - cut > 0) SetWindowPos(main, IntPtr.Zero, 0, 0, m.Right - m.Left, h - cut, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+
+    // 프로그램 종료 시: 잘라내고 늘린 메인 창과 숨긴 광고 창을 원래대로
+    public static void RestoreAll() {
+        foreach (var main in qtCut.Keys) { if (IsWindow(main)) RestoreMain(main); }
+        foreach (var ad in qtAdToMain.Keys) { if (IsWindow(ad)) ShowWindow(ad, SW_SHOWNA); }
+        qtCut.Clear();
+        qtCutSig.Clear();
+        qtGrownH.Clear();
+        qtAdToMain.Clear();
+        qtAdCutH.Clear();
+        qtAdInset.Clear();
+    }
+
     // 실제로 뭔가 바꿨으면 그 내용을(로그용), 아니면 빈 문자열을 돌려준다.
     public static string HideAds(int[] pids) {
         var pidSet = new HashSet<int>(pids);
@@ -316,6 +472,8 @@ public static class KakaoAd {
                 log.Append("stretched list " + (vr.Bottom - vr.Top) + "->" + wantH + "; ");
             }
         }
+
+        HideQtAds(tops, log);
 
         // 광고 자리와 위치가 정확히 같은 제목 없는 카톡 창만 숨긴다 (이모티콘 창 등 다른 팝업은 건드리지 않음)
         foreach (var h in tops) {
@@ -388,7 +546,7 @@ $trayMenu = New-Object System.Windows.Forms.ContextMenuStrip
 $infoItem = New-Object System.Windows.Forms.ToolStripMenuItem("정보")
 $infoItem.Add_Click({
     [System.Windows.Forms.MessageBox]::Show(
-        "Made by 이현섭, 유태정 (Eddie Yoo)`nVersion: Version 2.0.0",
+        "Made by 이현섭, 유태정 (Eddie Yoo)`nVersion: Version 3.0.0 (New Version)",
         "정보",
         [System.Windows.Forms.MessageBoxButtons]::OK,
         [System.Windows.Forms.MessageBoxIcon]::Information
@@ -468,7 +626,9 @@ $script:lastPidRefresh = [DateTime]::MinValue
 function Refresh-KakaoPidsIfNeeded {
     if (((Get-Date) - $script:lastPidRefresh).TotalMilliseconds -ge 2500 -or $script:kakaoPidSet.Count -eq 0) {
         $newSet = @{}
-        foreach ($p in (Get-Process -Name "KakaoTalk" -ErrorAction SilentlyContinue)) { $newSet[$p.Id] = $true }
+        # KakaoTalk: 기존 Win32 버전 / KakaoTalkUI: Qt 기반 새 버전
+        # (AppData\Local\Programs\Kakao\KakaoTalk\bin\KakaoTalkUI.exe)
+        foreach ($p in (Get-Process -Name "KakaoTalk", "KakaoTalkUI" -ErrorAction SilentlyContinue)) { $newSet[$p.Id] = $true }
         $script:kakaoPidSet = $newSet
         $script:lastPidRefresh = Get-Date
     }
@@ -513,6 +673,9 @@ $timer.Add_Tick({
         $rect = New-Object Win32+RECT
         if (-not [Win32]::GetWindowRect($h, [ref]$rect)) { continue }
         $w = $rect.Right - $rect.Left
+        # 광고 띠를 잘라낸 새 카톡 메인 창은 보이는 부분만큼만 오버레이/겹침 계산에 쓴다
+        $cut = [KakaoAd]::CutOf($h)
+        if ($cut -gt 0) { $rect.Bottom -= $cut }
         $ht = $rect.Bottom - $rect.Top
         if ($w -le 0 -or $ht -le 0) { continue }
 
@@ -619,6 +782,7 @@ function Stop-Overlay {
     if ($script:isShuttingDown) { return }
     $script:isShuttingDown = $true
     $timer.Stop()
+    try { [KakaoAd]::RestoreAll() } catch { Write-DebugLog ("RestoreAll ERROR: " + $_.Exception.ToString()) }
     $trayIcon.Visible = $false
     $trayIcon.Dispose()
     foreach ($entry in $script:overlays.Values) {
