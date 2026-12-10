@@ -468,14 +468,16 @@ public static class KakaoAd {
         int work = WorkBottomOf(main);
         if (known && SameRect(last, m)) {
             // 아래쪽 가장자리는 잘려 있어서 끌어서 맞출 수 없다. 그래서 창을 옮기거나 위쪽 가장자리로 크기를 바꾼 뒤
-            // 마우스를 놓고 0.4초 지나면 한 번, 보이는 바닥이 작업표시줄에서 60px 이내일 때 딱 붙인다.
+            // 마우스를 놓고 0.4초 지나면 한 번, 보이는 바닥을 작업표시줄에 딱 붙인다 (거리 상관없이).
+            // 어떤 PC에서는 카톡이 DirectComposition으로 그려서 SetWindowRgn 잘라내기가 무시되고 광고 빈 띠가
+            // 그대로 보인다. 바닥을 항상 작업표시줄에 붙여 두면 그 띠가 작업표시줄 뒤/화면 밖으로 가서 안 보인다.
             DateTime changedAt;
             if (qtSettled.Contains(main) || !qtChangedAt.TryGetValue(main, out changedAt)) return;
             if ((DateTime.Now - changedAt).TotalMilliseconds < 400) return;
             if ((GetAsyncKeyState(0x01 /* VK_LBUTTON */) & 0x8000) != 0) return;   // 아직 끄는 중
             qtSettled.Add(main);
             int gap = work - (m.Bottom - cut);
-            if (gap != 0 && Math.Abs(gap) <= Px(main, 60) && !IsZoomed(main)) {
+            if (gap != 0 && !IsZoomed(main)) {
                 SetVisibleBottom(main, m, work, cut, log, "stick to taskbar, gap " + gap);
                 GetWindowRect(main, out m);
                 qtLastRect[main] = m;
@@ -776,7 +778,7 @@ $trayMenu = New-Object System.Windows.Forms.ContextMenuStrip
 $infoItem = New-Object System.Windows.Forms.ToolStripMenuItem("정보")
 $infoItem.Add_Click({
     [System.Windows.Forms.MessageBox]::Show(
-        "Made by 이현섭, 유태정 (Eddie Yoo)`nVersion: Version 3.0.1 (New Version)",
+        "Made by 이현섭, 유태정 (Eddie Yoo)`nVersion: Version 3.0.2 (New Version)",
         "정보",
         [System.Windows.Forms.MessageBoxButtons]::OK,
         [System.Windows.Forms.MessageBoxIcon]::Information
