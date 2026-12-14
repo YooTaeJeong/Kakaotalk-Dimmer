@@ -72,6 +72,114 @@ function Save-Settings {
     )
 }
 
+# ---- 버전 / 업데이트 ----
+# 새 버전을 릴리스할 때는 이 값과 깃허브 릴리스 태그(vX.Y.Z)를 같이 올린다.
+$script:AppVersion = "3.0.3"
+$script:AppDir     = $PSScriptRoot
+$script:RepoApi    = "https://api.github.com/repos/YooTaeJeong/Kakaotalk-Dimmer"
+$script:RepoRaw    = "https://raw.githubusercontent.com/YooTaeJeong/Kakaotalk-Dimmer"
+$script:UpdateFiles = @("kakao-dark-overlay.ps1", "run-kakao-dark-overlay.vbs", "icon.ico")
+
+# "v3.0.2", "New Version (v3.0.2)" 같은 문자열에서 버전 숫자만 뽑는다.
+function Get-VersionObj($text) {
+    $m = [regex]::Match([string]$text, '\d+(\.\d+){1,3}')
+    if ($m.Success) { return [version]$m.Value }
+    return $null
+}
+
+function Show-UpdateMessage($text, $buttons = "OK", $icon = "Information") {
+    return [System.Windows.Forms.MessageBox]::Show($text, "최신 버전 확인",
+        [System.Windows.Forms.MessageBoxButtons]$buttons, [System.Windows.Forms.MessageBoxIcon]$icon)
+}
+
+function Enable-Tls12 {
+    # Windows PowerShell 5.1은 기본값이 옛날 TLS라 깃허브 접속이 실패할 수 있다.
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+}
+
+# 깃허브의 최신 릴리스 정보 (실패하면 $null)
+function Get-LatestRelease {
+    try {
+        Enable-Tls12
+        return Invoke-RestMethod -Uri "$($script:RepoApi)/releases/latest" -UseBasicParsing -TimeoutSec 10 `
+            -Headers @{ "User-Agent" = "Kakaotalk-Dimmer"; "Accept" = "application/vnd.github+json" }
+    } catch {
+        Write-DebugLog ("UPDATE CHECK ERROR: " + $_.Exception.Message)
+        return $null
+    }
+}
+
+# 해당 릴리스(태그)의 파일을 받아 이 폴더의 파일과 바꾼다. 성공하면 $true.
+# 기존 파일은 %APPDATA%\KakaoDarkOverlay\backup\v<현재버전>에 남겨 둔다.
+function Install-Update($tag) {
+    $tmp = Join-Path $env:TEMP ("KakaoDimmerUpdate_" + [guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $tmp | Out-Null
+    try {
+        Enable-Tls12
+        foreach ($f in $script:UpdateFiles) {
+            Invoke-WebRequest -Uri "$($script:RepoRaw)/$tag/$f" -OutFile (Join-Path $tmp $f) -UseBasicParsing -TimeoutSec 30 `
+                -Headers @{ "User-Agent" = "Kakaotalk-Dimmer" }
+        }
+        # 받은 스크립트가 온전한지 확인한다 (중간에 끊겼거나 문법 오류가 있으면 기존 파일을 건드리지 않음)
+        $newScript = Join-Path $tmp "kakao-dark-overlay.ps1"
+        $parseErrors = $null
+        [System.Management.Automation.Language.Parser]::ParseFile($newScript, [ref]$null, [ref]$parseErrors) | Out-Null
+        if ($parseErrors.Count -gt 0) { throw "받은 스크립트에 문법 오류가 있습니다." }
+        if (-not (Select-String -Path $newScript -Pattern 'AppVersion' -Quiet)) { throw "받은 스크립트가 올바르지 않습니다." }
+
+        $backup = Join-Path $configDir ("backup\v" + $script:AppVersion)
+        New-Item -ItemType Directory -Path $backup -Force | Out-Null
+        foreach ($f in $script:UpdateFiles) {
+            $cur = Join-Path $script:AppDir $f
+            if (Test-Path $cur) { Copy-Item $cur $backup -Force }
+        }
+        foreach ($f in $script:UpdateFiles) {
+            Copy-Item (Join-Path $tmp $f) (Join-Path $script:AppDir $f) -Force
+        }
+        Write-DebugLog ("updated v{0} -> {1} (backup: {2})" -f $script:AppVersion, $tag, $backup)
+        return $true
+    } catch {
+        Write-DebugLog ("UPDATE INSTALL ERROR: " + $_.Exception.ToString())
+        Show-UpdateMessage ("업데이트하지 못했습니다. 지금 버전을 그대로 사용합니다.`n`n" + $_.Exception.Message) "OK" "Warning" | Out-Null
+        return $false
+    } finally {
+        Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+# 트레이 "최신 버전 확인"
+function Invoke-UpdateCheck {
+    $rel = Get-LatestRelease
+    if (-not $rel) {
+        Show-UpdateMessage "깃허브에서 버전 정보를 가져오지 못했습니다.`n인터넷 연결을 확인한 뒤 다시 눌러 주세요." "OK" "Warning" | Out-Null
+        return
+    }
+    $latest  = Get-VersionObj $rel.tag_name
+    $current = Get-VersionObj $script:AppVersion
+    if (-not $latest) {
+        Show-UpdateMessage ("깃허브 최신 릴리스의 버전을 알 수 없습니다. ({0})" -f $rel.tag_name) "OK" "Warning" | Out-Null
+        return
+    }
+    if ($latest -le $current) {
+        Show-UpdateMessage ("최신 버전을 사용 중입니다. (v{0})" -f $script:AppVersion) | Out-Null
+        return
+    }
+
+    # 메시지 창에서 보기 좋게 마크다운 기호(## 제목, `코드`)는 뺀다
+    $notes = (([string]$rel.body) -replace '(?m)^#+\s*', '' -replace '`', '').Trim()
+    if ($notes.Length -gt 700) { $notes = $notes.Substring(0, 700) + " ..." }
+    $answer = Show-UpdateMessage ("새 버전이 있습니다.`n`n지금 버전: v{0}`n최신 버전: {1}`n`n{2}`n`n지금 내려받아 업데이트할까요? 끝나면 프로그램이 자동으로 다시 시작됩니다." -f $script:AppVersion, $rel.tag_name, $notes) "YesNo" "Question"
+    if ($answer -ne [System.Windows.Forms.DialogResult]::Yes) { return }
+
+    if (Install-Update $rel.tag_name) {
+        # 지금 프로그램을 끄고(카톡 창 원래대로) 2초 뒤 새 버전을 실행한다.
+        $vbs = Join-Path $script:AppDir "run-kakao-dark-overlay.vbs"
+        Start-Process -FilePath "cmd.exe" -WindowStyle Hidden `
+            -ArgumentList ('/c ping -n 3 127.0.0.1 >nul & start "" wscript.exe "' + $vbs + '"')
+        Stop-Overlay
+    }
+}
+
 # ---- 오버레이 전용 Form 클래스 ----
 Add-Type -ReferencedAssemblies "System.Windows.Forms","System.Drawing" -TypeDefinition @"
 using System;
@@ -778,7 +886,7 @@ $trayMenu = New-Object System.Windows.Forms.ContextMenuStrip
 $infoItem = New-Object System.Windows.Forms.ToolStripMenuItem("정보")
 $infoItem.Add_Click({
     [System.Windows.Forms.MessageBox]::Show(
-        "Made by 이현섭, 유태정 (Eddie Yoo)`nVersion: Version 3.0.2 (New Version)",
+        "Made by 이현섭, 유태정 (Eddie Yoo)`nVersion: Version $($script:AppVersion) (New Version)",
         "정보",
         [System.Windows.Forms.MessageBoxButtons]::OK,
         [System.Windows.Forms.MessageBoxIcon]::Information
@@ -854,6 +962,13 @@ $fitItem.Add_Click({
     } catch { Write-DebugLog ("REFIT ERROR: " + $_.Exception.ToString()) }
 })
 $trayMenu.Items.Add($fitItem) | Out-Null
+
+# --- 최신 버전 확인 (깃허브 최신 릴리스와 비교해서, 새 버전이면 내려받아 바꾸고 다시 시작) ---
+$updateItem = New-Object System.Windows.Forms.ToolStripMenuItem("최신 버전 확인")
+$updateItem.Add_Click({
+    try { Invoke-UpdateCheck } catch { Write-DebugLog ("UPDATE ERROR: " + $_.Exception.ToString()) }
+})
+$trayMenu.Items.Add($updateItem) | Out-Null
 
 $trayMenu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator)) | Out-Null
 

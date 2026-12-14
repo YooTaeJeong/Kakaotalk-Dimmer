@@ -10,7 +10,7 @@ Made by [Hyeonseop Lee](https://github.com/L1FEGUARD), [Taejeong Yoo](https://gi
 
 | 릴리스 | 지원하는 카카오톡 | 비고 |
 | --- | --- | --- |
-| **New Version** (v3.0.2) | 새 카카오톡 (`KakaoTalkUI.exe`, `%LOCALAPPDATA%\Programs\Kakao\KakaoTalk`에 설치되는 Qt 기반 버전) + 예전 카카오톡 | 권장 |
+| **New Version** (v3.0.3) | 새 카카오톡 (`KakaoTalkUI.exe`, `%LOCALAPPDATA%\Programs\Kakao\KakaoTalk`에 설치되는 Qt 기반 버전) + 예전 카카오톡 | 권장 |
 | old version (v2.0.0) | 예전 카카오톡 (`KakaoTalk.exe`)만 | 새 카카오톡에서는 밝기 조절·광고 숨기기가 동작하지 않음 |
 
 새 카카오톡으로 업데이트/재설치했다면 New Version을 사용하세요. 각 버전은 저장소의 **Releases**에서 내려받을 수 있습니다.
@@ -31,6 +31,7 @@ Made by [Hyeonseop Lee](https://github.com/L1FEGUARD), [Taejeong Yoo](https://gi
     - 트레이에서 **종료**하면 창 크기/모양과 광고가 원래대로 돌아옵니다 (꽉 채운 상태였으면 진짜 최대화로).
     - **내 모니터에 맞추기** (트레이 메뉴): 다른 PC/모니터에서 광고가 다시 보이거나 아래가 잘려 보이면 누르세요. 지금까지 맞춘 상태를 모두 풀고 광고 창과 메인 창을 다시 찾은 뒤, 지금 모니터의 작업표시줄 위까지 창을 채웁니다 (창이 화면 위로 벗어나 있으면 작업 영역 맨 위로 옮깁니다). 1.5초 뒤 결과를 알림으로 보여 줍니다.
     - 화면 배율(100%/125%/150% 등)에 맞춰 광고 판별 크기와 붙이기 거리를 자동으로 키우고, 카카오톡 언어가 영어(창 제목 `KakaoTalk`)여도 동작합니다.
+- **최신 버전 확인** (트레이 메뉴): 깃허브의 최신 릴리스와 지금 버전을 비교합니다. 새 버전이 있으면 바뀐 점을 보여 주고, "예"를 누르면 그 릴리스의 파일(`kakao-dark-overlay.ps1`, `run-kakao-dark-overlay.vbs`, `icon.ico`)을 내려받아 바꾼 뒤 자동으로 다시 시작합니다. 기존 파일은 `%APPDATA%\KakaoDarkOverlay\backup\v<이전 버전>`에 남겨 둡니다. 받은 파일에 문제가 있으면 기존 파일은 그대로 둡니다. (v3.0.3부터)
 - **진단 로그**: 모니터 배치, 오버레이를 잘라낸 창, 광고 처리 내역이 `%APPDATA%\KakaoDarkOverlay\debug.log`에 기록됩니다 (1MB 초과 시 자동 비움).
 - **상태 표시 아이콘**: 트레이 아이콘이 현재 밝기 단계에 따라 색이 바뀝니다 (밝은 호박색 → 짙은 남색).
 - **설정 자동 저장**: 밝기/반응속도 설정은 `%APPDATA%\KakaoDarkOverlay\settings.txt`에 저장되어 다음 실행 시 그대로 유지됩니다.
