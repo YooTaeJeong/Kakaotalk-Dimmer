@@ -74,7 +74,7 @@ function Save-Settings {
 
 # ---- 버전 / 업데이트 ----
 # 새 버전을 릴리스할 때는 이 값과 깃허브 릴리스 태그(vX.Y.Z)를 같이 올린다.
-$script:AppVersion = "3.0.3"
+$script:AppVersion = "3.0.4"
 $script:AppDir     = $PSScriptRoot
 $script:RepoApi    = "https://api.github.com/repos/YooTaeJeong/Kakaotalk-Dimmer"
 $script:RepoRaw    = "https://raw.githubusercontent.com/YooTaeJeong/Kakaotalk-Dimmer"
@@ -168,7 +168,7 @@ function Invoke-UpdateCheck {
     # 메시지 창에서 보기 좋게 마크다운 기호(## 제목, `코드`)는 뺀다
     $notes = (([string]$rel.body) -replace '(?m)^#+\s*', '' -replace '`', '').Trim()
     if ($notes.Length -gt 700) { $notes = $notes.Substring(0, 700) + " ..." }
-    $answer = Show-UpdateMessage ("새 버전이 있습니다.`n`n지금 버전: v{0}`n최신 버전: {1}`n`n{2}`n`n지금 내려받아 업데이트할까요? 끝나면 프로그램이 자동으로 다시 시작됩니다." -f $script:AppVersion, $rel.tag_name, $notes) "YesNo" "Question"
+    $answer = Show-UpdateMessage ("구버전을 사용중입니다. 최신버전으로 업데이트 해주세요.`n`n지금 버전: v{0}`n최신 버전: {1}`n`n{2}`n`n지금 내려받아 업데이트할까요? 끝나면 프로그램이 자동으로 다시 시작됩니다." -f $script:AppVersion, $rel.tag_name, $notes) "YesNo" "Question"
     if ($answer -ne [System.Windows.Forms.DialogResult]::Yes) { return }
 
     if (Install-Update $rel.tag_name) {
@@ -951,6 +951,7 @@ $script:fitResultTimer.Add_Tick({
     try {
         $msg = [KakaoAd]::Status()
         Write-DebugLog ("refit result: " + $msg)
+        $script:balloonIsUpdate = $false
         $trayIcon.ShowBalloonTip(5000, "내 모니터에 맞추기", $msg, [System.Windows.Forms.ToolTipIcon]::Info)
     } catch { Write-DebugLog ("REFIT STATUS ERROR: " + $_.Exception.ToString()) }
 })
@@ -1170,6 +1171,37 @@ $exitItem.Add_Click({ Stop-Overlay })
         $script:pumpForm.BeginInvoke([Action]{ Stop-Overlay }) | Out-Null
     }
 })
+
+# ---- 자동 버전 확인 ----
+# 켜고 15초 뒤(부팅 직후엔 인터넷이 아직 안 붙어 있을 수 있음), 그 뒤로는 하루에 한 번 깃허브 최신 버전을 확인한다.
+# 구버전이면 트레이 알림을 띄우고, 알림을 누르면 "최신 버전 확인"과 같은 업데이트 창을 연다.
+# 실패해도 조용히 넘어간다 (다음 확인 때 다시 시도).
+$script:balloonIsUpdate = $false
+$trayIcon.add_BalloonTipClicked({
+    if ($script:balloonIsUpdate) {
+        $script:balloonIsUpdate = $false
+        try { Invoke-UpdateCheck } catch { Write-DebugLog ("UPDATE ERROR: " + $_.Exception.ToString()) }
+    }
+})
+$script:autoUpdateTimer = New-Object System.Windows.Forms.Timer
+$script:autoUpdateTimer.Interval = 15000
+$script:autoUpdateTimer.Add_Tick({
+    $script:autoUpdateTimer.Interval = 24 * 60 * 60 * 1000
+    try {
+        $rel = Get-LatestRelease
+        if (-not $rel) { return }
+        $latest  = Get-VersionObj $rel.tag_name
+        $current = Get-VersionObj $script:AppVersion
+        if ($latest -and $current -and $latest -gt $current) {
+            Write-DebugLog ("auto check: new version {0} (current v{1})" -f $rel.tag_name, $script:AppVersion)
+            $script:balloonIsUpdate = $true
+            $trayIcon.ShowBalloonTip(15000, "카카오톡 디머 업데이트",
+                ("구버전을 사용중입니다. 최신버전으로 업데이트 해주세요.`n(지금 v{0} → 최신 {1}) 이 알림을 누르면 업데이트할 수 있습니다." -f $script:AppVersion, $rel.tag_name),
+                [System.Windows.Forms.ToolTipIcon]::Info)
+        }
+    } catch { Write-DebugLog ("AUTO UPDATE CHECK ERROR: " + $_.Exception.ToString()) }
+})
+$script:autoUpdateTimer.Start()
 
 $timer.Start()
 [System.Windows.Forms.Application]::Run()
